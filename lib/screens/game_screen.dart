@@ -19,6 +19,8 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
   late AnimationController _gameLoop;
   Timer? _spawnTimer;
   Timer? _comboTimer;
+  Timer? _waveTimer;
+  Timer? _waveStartTimer;
   
   // State
   int score = 0;
@@ -31,6 +33,19 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
   bool isPaused = false;
   bool isGameOver = false;
   bool showTutorial = true;
+  bool _showWaveStart = false;
+  bool _hasWon = false;
+  
+  // Survival Mode - ТОЛЬКО 3 ВОЛНЫ
+  int wave = 1;
+  int totalWaves = 3;
+  int enemiesInWave = 5;
+  int enemiesKilledInWave = 0;
+  int enemiesSpawnedInWave = 0;
+  bool isBetweenWaves = false;
+  int waveBonus = 0;
+  double waveSpawnTimer = 0;
+  final double waveSpawnInterval = 1.0;
   
   // Collections
   final List<Shuriken> shurikens = [];
@@ -62,7 +77,6 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
       vsync: this,
     )..addListener(_update);
     
-    // Инициализируем после первого построения
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _initialize();
@@ -82,7 +96,8 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
     _gameLoop.repeat();
     _startSpawning();
     
-    // Hide tutorial
+    _loadHighScore();
+    
     Future.delayed(const Duration(seconds: 4), () {
       if (mounted && showTutorial) {
         setState(() => showTutorial = false);
@@ -92,10 +107,19 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
     _isInitialized = true;
   }
   
+  void _loadHighScore() {
+    highScore = 0;
+  }
+  
+  void _saveHighScore() {
+    if (score > highScore) {
+      highScore = score;
+    }
+  }
+  
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // Если еще не инициализировано, инициализируем здесь
     if (!_isInitialized && mounted) {
       _initialize();
     }
@@ -124,6 +148,29 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
       if (!_isInBounds(enemies[i].position, 100)) {
         enemies.removeAt(i);
         _breakCombo();
+        if (widget.mode == 1) {
+          _onEnemyEscaped();
+        }
+      }
+    }
+    
+    // SURVIVAL MODE - спавн врагов
+    if (widget.mode == 1 && !isBetweenWaves && !_showWaveStart) {
+      waveSpawnTimer += dt;
+      
+      if (waveSpawnTimer >= waveSpawnInterval && 
+          enemiesSpawnedInWave < enemiesInWave &&
+          enemies.length < 8) {
+        
+        waveSpawnTimer = 0;
+        _spawnEnemyForWave();
+        enemiesSpawnedInWave++;
+        
+        if (enemiesSpawnedInWave >= enemiesInWave) {
+          Future.delayed(const Duration(seconds: 1), () {
+            _checkWaveCompletion();
+          });
+        }
       }
     }
     
@@ -159,11 +206,34 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
     }
     
     // Update difficulty
-    if (gameTime % 10 < dt) {
+    if (widget.mode != 1 && gameTime % 10 < dt) {
       difficulty += 0.05;
     }
     
     if (mounted) setState(() {});
+  }
+  
+  void _checkWaveCompletion() {
+    if (widget.mode == 1 && 
+        !isBetweenWaves && 
+        !_showWaveStart && 
+        enemiesSpawnedInWave >= enemiesInWave && 
+        enemies.isEmpty) {
+      
+      if (wave >= totalWaves) {
+        _victory();
+      } else {
+        _completeWave();
+      }
+      
+    } else if (widget.mode == 1 && 
+               !isBetweenWaves && 
+               !_showWaveStart && 
+               enemiesSpawnedInWave >= enemiesInWave) {
+      Future.delayed(const Duration(seconds: 1), () {
+        if (mounted) _checkWaveCompletion();
+      });
+    }
   }
   
   void _checkCollisions() {
@@ -175,16 +245,16 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
         final enemy = enemies[j];
         
         final distance = (shuriken.position - enemy.position).distance;
-        final collisionDistance = 10.0 + enemy.size / 2;
+        final collisionDistance = 15.0;
         
         if (distance < collisionDistance) {
-          final damage = shuriken.isCritical ? 2.0 : 1.0;
+          final damage = shuriken.isCritical ? 25.0 : 15.0;
           enemy.takeDamage(damage);
           
           _createHitEffect(enemy.position, shuriken.isCritical);
           
           if (enemy.isDead) {
-            _onEnemyKilled(enemy);
+            _onEnemyKilled(enemy, shuriken.isCritical);
             enemies.removeAt(j);
           }
           
@@ -230,6 +300,215 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
     }
   }
   
+  void _onEnemyKilled(Enemy enemy, bool wasCritical) {
+    eliminations++;
+    
+    if (widget.mode == 1) {
+      enemiesKilledInWave++;
+    }
+    
+    int basePoints;
+    switch (enemy.type) {
+      case 0: basePoints = 100; break;
+      case 1: basePoints = 150; break;
+      case 2: basePoints = 250; break;
+      case 3: basePoints = 500; break;
+      default: basePoints = 100;
+    }
+    
+    double comboMultiplier = 1.0 + (combo * 0.1);
+    double criticalMultiplier = wasCritical ? 1.5 : 1.0;
+    double waveMultiplier = widget.mode == 1 ? (1.0 + (wave - 1) * 0.2) : 1.0;
+    
+    int pointsEarned = (basePoints * comboMultiplier * criticalMultiplier * waveMultiplier).round();
+    
+    setState(() {
+      score += pointsEarned;
+    });
+    
+    combo++;
+    if (combo > maxCombo) {
+      setState(() {
+        maxCombo = combo;
+      });
+    }
+    
+    _createPointsEffect(enemy.position, pointsEarned);
+    
+    _comboTimer?.cancel();
+    _comboTimer = Timer(const Duration(seconds: 3), _breakCombo);
+    
+    if (math.Random().nextDouble() < 0.15) {
+      _spawnUpgrade(enemy.position);
+    }
+    
+    if (score > highScore) {
+      setState(() {
+        highScore = score;
+      });
+      _saveHighScore();
+    }
+    
+    if (widget.mode == 2 && enemy.type == 3) {
+      _victory();
+    }
+  }
+  
+  void _onEnemyEscaped() {
+    if (widget.mode == 1) {
+      setState(() {
+        player.health -= 10;
+      });
+      if (player.health <= 0) {
+        player.health = 0;
+        _gameOver();
+      }
+    }
+  }
+  
+  void _completeWave() {
+    setState(() {
+      isBetweenWaves = true;
+      waveBonus = wave * 200;
+      score += waveBonus;
+    });
+    
+    enemies.clear();
+    
+    _waveTimer?.cancel();
+    _waveTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) {
+        setState(() {
+          isBetweenWaves = false;
+          waveBonus = 0;
+          wave++;
+          
+          switch (wave) {
+            case 2:
+              enemiesInWave = 8;
+              difficulty = 1.3;
+              break;
+            case 3:
+              enemiesInWave = 12;
+              difficulty = 1.6;
+              break;
+          }
+          
+          enemiesKilledInWave = 0;
+          enemiesSpawnedInWave = 0;
+          waveSpawnTimer = 0;
+          
+          player.health = math.min(player.health + 20, player.maxHealth);
+        });
+        _startNextWave();
+      }
+    });
+  }
+  
+  void _showWaveStartAnimation() {
+    setState(() {
+      _showWaveStart = true;
+    });
+    
+    _waveStartTimer?.cancel();
+    _waveStartTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) {
+        setState(() {
+          _showWaveStart = false;
+        });
+      }
+    });
+  }
+  
+  void _startNextWave() {
+    _showWaveStartAnimation();
+    
+    Future.delayed(const Duration(milliseconds: 500), () {
+      if (!mounted || isGameOver || isPaused) return;
+      
+      waveSpawnTimer = 0;
+      enemiesSpawnedInWave = 0;
+      enemiesKilledInWave = 0;
+    });
+  }
+  
+  void _spawnEnemyForWave() {
+    if (!mounted || isGameOver || isPaused) return;
+    
+    final size = MediaQuery.of(context).size;
+    final random = math.Random();
+    
+    int type;
+    
+    double scoutProb = 0.7;
+    double hunterProb = 0.2;
+    double titanProb = 0.1;
+    
+    switch (wave) {
+      case 1:
+        scoutProb = 0.8;
+        hunterProb = 0.2;
+        titanProb = 0.0;
+        break;
+      case 2:
+        scoutProb = 0.6;
+        hunterProb = 0.3;
+        titanProb = 0.1;
+        break;
+      case 3:
+        scoutProb = 0.4;
+        hunterProb = 0.4;
+        titanProb = 0.2;
+        break;
+    }
+    
+    final roll = random.nextDouble();
+    
+    if (roll < titanProb) {
+      type = 2;
+    } else if (roll < titanProb + hunterProb) {
+      type = 1;
+    } else {
+      type = 0;
+    }
+    
+    final enemy = Enemy(
+      position: Offset(
+        random.nextDouble() * (size.width - 100) + 50,
+        -50 - random.nextDouble() * 50,
+      ),
+      type: type,
+    );
+    
+    if (mounted) {
+      setState(() => enemies.add(enemy));
+    }
+  }
+  
+  void _createPointsEffect(Offset position, int points) {
+    final velocity = Offset(
+      0,
+      -100 + math.Random().nextDouble() * 40 - 20,
+    );
+    
+    final particle = Particle(
+      position: position,
+      velocity: velocity,
+      color: _getPointsColor(points),
+      size: 20.0,
+      maxLife: 1.5,
+    );
+    
+    particles.add(particle);
+  }
+  
+  Color _getPointsColor(int points) {
+    if (points >= 500) return GameColors.warning;
+    if (points >= 300) return GameColors.info;
+    if (points >= 150) return GameColors.success;
+    return GameColors.gray300;
+  }
+  
   void _createHitEffect(Offset position, bool isCritical) {
     final count = isCritical ? 12 : 6;
     final speed = isCritical ? 300.0 : 150.0;
@@ -260,35 +539,11 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
     HapticFeedback.mediumImpact();
   }
   
-  void _onEnemyKilled(Enemy enemy) {
-    eliminations++;
-    
-    // Score calculation
-    int baseScore = (enemy.maxHealth * 10).toInt();
-    int comboBonus = combo * 25;
-    score += baseScore + comboBonus;
-    
-    combo++;
-    if (combo > maxCombo) maxCombo = combo;
-    
-    // Combo timer
+  void _breakCombo() {
+    setState(() {
+      combo = 0;
+    });
     _comboTimer?.cancel();
-    _comboTimer = Timer(const Duration(seconds: 3), _breakCombo);
-    
-    // Upgrade chance
-    if (math.Random().nextDouble() < 0.15) {
-      _spawnUpgrade(enemy.position);
-    }
-    
-    // Update high score
-    if (score > highScore) {
-      highScore = score;
-    }
-    
-    // Victory check for boss mode
-    if (widget.mode == 2 && enemy.type == 3) {
-      _victory();
-    }
   }
   
   void _throwShuriken(Offset target) {
@@ -344,19 +599,37 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
   }
   
   void _spawnEnemy() {
-    if (isGameOver || enemies.length >= 15) return;
+    if (isGameOver || (widget.mode != 1 && enemies.length >= 15)) return;
     
     final size = MediaQuery.of(context).size;
     final random = math.Random();
     
     int type;
-    if (widget.mode == 2 && enemies.isEmpty) {
-      type = 3; // Boss in elite mode
-    } else {
-      final roll = random.nextDouble();
-      if (roll < 0.1 * difficulty) type = 2;
-      else if (roll < 0.3 * difficulty) type = 1;
-      else type = 0;
+    
+    switch (widget.mode) {
+      case 0:
+        final roll = random.nextDouble();
+        if (roll < 0.1 * difficulty) type = 2;
+        else if (roll < 0.3 * difficulty) type = 1;
+        else type = 0;
+        break;
+        
+      case 1:
+        return;
+        
+      case 2:
+        if (enemies.isEmpty) {
+          type = 3;
+        } else {
+          final roll = random.nextDouble();
+          if (roll < 0.15) type = 2;
+          else if (roll < 0.4) type = 1;
+          else type = 0;
+        }
+        break;
+        
+      default:
+        type = 0;
     }
     
     final enemy = Enemy(
@@ -384,19 +657,20 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
   
   void _collectUpgrade(Upgrade upgrade) {
     switch (upgrade.type) {
-      case 0: // Health
-        player.health = math.min(player.health + 25, player.maxHealth);
+      case 0:
+        player.health = math.min(player.health + 30, player.maxHealth);
         break;
-      case 1: // Speed
-        // Speed boost handled in update
+      case 1:
+        player.maxHealth += 10;
+        player.health = math.min(player.health + 10, player.maxHealth);
         break;
-      case 2: // Multi-shot
+      case 2:
         hasMultiShot = true;
-        upgradeTimer = 10.0;
+        upgradeTimer = 15.0;
         break;
-      case 3: // Critical
+      case 3:
         hasCritical = true;
-        upgradeTimer = 10.0;
+        upgradeTimer = 15.0;
         break;
     }
     
@@ -416,7 +690,7 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
       particles.add(Particle(
         position: upgrade.position,
         velocity: velocity,
-        color: Color(0xFF00D4AA),
+        color: GameColors.success,
         size: math.Random().nextDouble() * 4 + 2,
         maxLife: math.Random().nextDouble() * 0.3 + 0.2,
       ));
@@ -429,32 +703,85 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
     upgradeTimer = 0;
   }
   
-  void _breakCombo() {
-    combo = 0;
-    _comboTimer?.cancel();
-  }
-  
   void _gameOver() {
-    isGameOver = true;
+    setState(() {
+      isGameOver = true;
+      _hasWon = false;
+    });
+    
     _gameLoop.stop();
     _spawnTimer?.cancel();
     _comboTimer?.cancel();
+    _waveTimer?.cancel();
+    _waveStartTimer?.cancel();
+    
+    _saveHighScore();
+    
     HapticFeedback.heavyImpact();
   }
   
   void _victory() {
-    isGameOver = true;
+    setState(() {
+      isGameOver = true;
+      _hasWon = true;
+      
+      if (widget.mode == 1) {
+        score += wave * 500;
+      } else if (widget.mode == 2) {
+        score += 1000;
+      } else {
+        score += (gameTime * 10).toInt();
+      }
+    });
+    
     _gameLoop.stop();
     _spawnTimer?.cancel();
     _comboTimer?.cancel();
+    _waveTimer?.cancel();
+    _waveStartTimer?.cancel();
+    
+    _saveHighScore();
+    
+    HapticFeedback.heavyImpact();
   }
   
   void _startSpawning() {
     _spawnTimer?.cancel();
-    _spawnTimer = Timer.periodic(
-      const Duration(milliseconds: 2000),
-      (_) => _spawnEnemy(),
-    );
+    _waveTimer?.cancel();
+    _waveStartTimer?.cancel();
+    
+    switch (widget.mode) {
+      case 0:
+        _spawnTimer = Timer.periodic(
+          Duration(milliseconds: (2000 / difficulty).round().clamp(800, 2000)),
+          (_) {
+            if (!isGameOver && !isPaused && mounted) {
+              _spawnEnemy();
+            }
+          },
+        );
+        break;
+        
+      case 1:
+        enemies.clear();
+        enemiesKilledInWave = 0;
+        enemiesSpawnedInWave = 0;
+        waveSpawnTimer = 0;
+        isBetweenWaves = false;
+        _startNextWave();
+        break;
+        
+      case 2:
+        _spawnTimer = Timer.periodic(
+          Duration(milliseconds: (1500 / difficulty).round().clamp(600, 1500)),
+          (_) {
+            if (!isGameOver && !isPaused && mounted) {
+              _spawnEnemy();
+            }
+          },
+        );
+        break;
+    }
   }
   
   bool _isInBounds(Offset position, [double margin = 0]) {
@@ -468,9 +795,17 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
   void _restart() {
     final size = MediaQuery.of(context).size;
     
+    _gameLoop.stop();
+    _spawnTimer?.cancel();
+    _comboTimer?.cancel();
+    _waveTimer?.cancel();
+    _waveStartTimer?.cancel();
+    
     setState(() {
       player = Player(
         position: Offset(size.width / 2, size.height * 0.8),
+        health: 100,
+        maxHealth: 100,
       );
       
       score = 0;
@@ -481,17 +816,34 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
       difficulty = 1.0;
       isPaused = false;
       isGameOver = false;
+      _hasWon = false;
+      
+      wave = 1;
+      enemiesInWave = 5;
+      enemiesKilledInWave = 0;
+      enemiesSpawnedInWave = 0;
+      waveSpawnTimer = 0;
+      isBetweenWaves = false;
+      waveBonus = 0;
+      _showWaveStart = false;
       
       shurikens.clear();
       enemies.clear();
       upgrades.clear();
       particles.clear();
       
-      _clearUpgrades();
+      hasMultiShot = false;
+      hasCritical = false;
+      upgradeTimer = 0;
+      
+      touchPosition = null;
+      lastFire = 0;
     });
     
-    _gameLoop.repeat();
-    _startSpawning();
+    Future.delayed(Duration.zero, () {
+      _gameLoop.repeat();
+      _startSpawning();
+    });
   }
   
   void _togglePause() {
@@ -500,6 +852,7 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
     if (isPaused) {
       _gameLoop.stop();
       _spawnTimer?.cancel();
+      _waveTimer?.cancel();
     } else {
       _gameLoop.repeat();
       _startSpawning();
@@ -515,49 +868,15 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
     _gameLoop.dispose();
     _spawnTimer?.cancel();
     _comboTimer?.cancel();
+    _waveTimer?.cancel();
+    _waveStartTimer?.cancel();
     super.dispose();
   }
   
   @override
   Widget build(BuildContext context) {
     if (!_isInitialized) {
-      // Показываем загрузочный экран пока не инициализировано
-      return Scaffold(
-        backgroundColor: GameColors.black,
-        body: Center(
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Container(
-                width: 60,
-                height: 60,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: GameColors.white,
-                    width: 2,
-                  ),
-                ),
-                child: const Center(
-                  child: SizedBox(
-                    width: 30,
-                    height: 30,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 3,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 20),
-              Text(
-                'INITIALIZING...',
-                style: GameTypography.caption,
-              ),
-            ],
-          ),
-        ),
-      );
+      return _buildLoadingScreen();
     }
     
     final size = MediaQuery.of(context).size;
@@ -579,69 +898,108 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
         },
         child: Stack(
           children: [
-            // Background
-            Container(
-              decoration: BoxDecoration(
-                gradient: GameGradients.background,
-              ),
-            ),
+            // Анимированный фон
+            _buildAnimatedBackground(size),
             
-            // Grid
+            // Сетка
             _buildGrid(size),
             
-            // Game Objects
+            // Звездное поле
+            _buildStarfield(),
+            
+            // Игровые объекты
             Transform.translate(
               offset: shakeOffset,
               child: Stack(
                 children: [
-                  // Player trail
-                  ..._buildPlayerTrail(),
-                  
-                  // Particles
                   ..._buildParticles(),
-                  
-                  // Upgrades
                   ..._buildUpgrades(),
-                  
-                  // Enemies
                   ..._buildEnemies(),
-                  
-                  // Shurikens
                   ..._buildShurikens(),
-                  
-                  // Player
+                  ..._buildPlayerTrail(),
                   _buildPlayer(),
                 ],
               ),
             ),
             
-            // UI Overlay
+            // Анимация начала волны
+            _buildWaveStartAnimation(),
+            
+            // Интерфейс
             Positioned.fill(
               child: SafeArea(
                 child: Column(
                   children: [
-                    // Top Bar
                     _buildTopBar(),
-                    
                     const Spacer(),
-                    
-                    // Bottom Bar
                     _buildBottomBar(),
                   ],
                 ),
               ),
             ),
             
-            // Tutorial
+            // Меню и всплывающие окна
             if (showTutorial) _buildTutorial(),
-            
-            // Pause Overlay
             if (isPaused) _buildPauseMenu(),
-            
-            // Game Over Overlay
             if (isGameOver) _buildGameOverMenu(),
           ],
         ),
+      ),
+    );
+  }
+  
+  Widget _buildLoadingScreen() {
+    return Scaffold(
+      backgroundColor: GameColors.black,
+      body: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              width: 60,
+              height: 60,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: GameColors.gray300,
+                  width: 2,
+                ),
+              ),
+              child: Center(
+                child: SizedBox(
+                  width: 30,
+                  height: 30,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 3,
+                    color: GameColors.gray300,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
+            Text(
+              'INITIALIZING PROTOCOL',
+              style: GameTypography.caption.copyWith(
+                color: GameColors.gray400,
+                fontSize: 14,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+  
+  Widget _buildAnimatedBackground(Size size) {
+    return Container(
+      decoration: BoxDecoration(
+        gradient: GameGradients.background,
+      ),
+      child: CustomPaint(
+        painter: _AnimatedGridPainter(
+          time: DateTime.now().millisecondsSinceEpoch / 1000,
+        ),
+        size: size,
       ),
     );
   }
@@ -650,6 +1008,20 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
     return CustomPaint(
       painter: _GridPainter(),
       size: size,
+    );
+  }
+  
+  Widget _buildStarfield() {
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Container(
+          child: CustomPaint(
+            painter: _StarfieldPainter(
+              time: DateTime.now().millisecondsSinceEpoch / 1000,
+            ),
+          ),
+        ),
+      ),
     );
   }
   
@@ -667,7 +1039,12 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
           height: 20,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: GameColors.white.withOpacity(opacity),
+            gradient: RadialGradient(
+              colors: [
+                GameColors.gray300.withOpacity(opacity),
+                GameColors.gray300.withOpacity(opacity * 0.5),
+              ],
+            ),
           ),
         ),
       );
@@ -688,7 +1065,19 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
               height: particle.size,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: particle.color,
+                gradient: RadialGradient(
+                  colors: [
+                    particle.color,
+                    particle.color.withOpacity(0.5),
+                  ],
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: particle.color.withOpacity(0.3),
+                    blurRadius: 8,
+                    spreadRadius: 2,
+                  ),
+                ],
               ),
             ),
           ),
@@ -699,7 +1088,7 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
   
   List<Widget> _buildUpgrades() {
     return upgrades.map((upgrade) {
-      final pulse = 1.0 + upgrade.pulse * 0.1;
+      final pulse = 1.0 + upgrade.pulse * 0.2;
       
       return Positioned(
         left: upgrade.position.dx - upgrade.size * pulse / 2,
@@ -711,8 +1100,14 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
             height: upgrade.size * pulse,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
+              gradient: RadialGradient(
+                colors: [
+                  GameColors.success,
+                  GameColors.success.withOpacity(0.7),
+                ],
+              ),
               border: Border.all(
-                color: GameColors.white,
+                color: GameColors.gray200,
                 width: 2,
               ),
               boxShadow: GameShadows.glow,
@@ -733,6 +1128,8 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
   List<Widget> _buildEnemies() {
     return enemies.map((enemy) {
       final healthPercent = enemy.health / enemy.maxHealth;
+      final colorData = Enemy.data[enemy.type]!;
+      final color = colorData['color'] as Color;
       
       return Positioned(
         left: enemy.position.dx - enemy.size / 2,
@@ -741,15 +1138,15 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
           angle: enemy.rotation,
           child: Column(
             children: [
-              // Health bar
+              // Индикатор здоровья
               if (healthPercent < 1)
                 Container(
                   width: enemy.size,
-                  height: 3,
+                  height: 4,
                   margin: const EdgeInsets.only(bottom: 6),
                   decoration: BoxDecoration(
                     color: GameColors.gray800,
-                    borderRadius: BorderRadius.circular(1.5),
+                    borderRadius: BorderRadius.circular(2),
                   ),
                   child: FractionallySizedBox(
                     alignment: Alignment.centerLeft,
@@ -763,32 +1160,36 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
                             GameColors.error,
                           ],
                         ),
-                        borderRadius: BorderRadius.circular(1.5),
+                        borderRadius: BorderRadius.circular(2),
                       ),
                     ),
                   ),
                 ),
               
-              // Enemy
+              // Враг
               Container(
                 width: enemy.size,
                 height: enemy.size,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  gradient: enemy.type >= 2 
-                      ? GameGradients.enemyElite
-                      : GameGradients.enemyNormal,
+                  gradient: RadialGradient(
+                    colors: [
+                      color,
+                      color.withOpacity(0.8),
+                    ],
+                  ),
                   border: Border.all(
-                    color: GameColors.white.withOpacity(0.2),
-                    width: 1.0,
+                    color: GameColors.gray200.withOpacity(0.3),
+                    width: 1.5,
                   ),
                   boxShadow: GameShadows.medium,
                 ),
                 child: Center(
                   child: Text(
                     enemy.designation,
-                    style: GameTypography.caption.copyWith(
+                    style: GameTypography.body.copyWith(
                       fontWeight: FontWeight.w600,
+                      fontSize: enemy.size * 0.25,
                       color: GameColors.white,
                     ),
                   ),
@@ -803,31 +1204,34 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
   
   List<Widget> _buildShurikens() {
     return shurikens.map((shuriken) {
-      // Trail
       final trailWidgets = shuriken.trail.asMap().entries.map((entry) {
         final index = entry.key;
         final position = entry.value;
-        final size = 4.0 * (index / shuriken.trail.length);
+        final trailSize = 4.0 * (index / shuriken.trail.length);
         final opacity = 0.5 * (index / shuriken.trail.length);
         
         return Positioned(
-          left: position.dx - size / 2,
-          top: position.dy - size / 2,
+          left: position.dx - trailSize / 2,
+          top: position.dy - trailSize / 2,
           child: Opacity(
             opacity: opacity,
             child: Container(
-              width: size,
-              height: size,
-              decoration: const BoxDecoration(
+              width: trailSize,
+              height: trailSize,
+              decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: Colors.white,
+                gradient: RadialGradient(
+                  colors: [
+                    GameColors.white.withOpacity(opacity),
+                    GameColors.gray300.withOpacity(opacity * 0.5),
+                  ],
+                ),
               ),
             ),
           ),
         );
       }).toList();
       
-      // Shuriken
       final shurikenWidget = Positioned(
         left: shuriken.position.dx - 10,
         top: shuriken.position.dy - 10,
@@ -840,7 +1244,7 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
               shape: BoxShape.circle,
               gradient: GameGradients.shuriken,
               border: Border.all(
-                color: GameColors.white.withOpacity(0.3),
+                color: GameColors.gray200.withOpacity(0.3),
                 width: 1,
               ),
               boxShadow: shuriken.isCritical 
@@ -853,9 +1257,14 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
                 child: Container(
                   width: 12,
                   height: 12,
-                  decoration: const BoxDecoration(
+                  decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: GameColors.black,
+                    gradient: RadialGradient(
+                      colors: [
+                        GameColors.black,
+                        GameColors.gray900,
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -876,48 +1285,69 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
         angle: player.rotation,
         child: Stack(
           children: [
-            // Outer ring
+            // Внешняя аура
+            Container(
+              width: 70,
+              height: 70,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: RadialGradient(
+                  colors: [
+                    GameColors.gray300.withOpacity(0.2),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+            ),
+            
+            // Основной круг
             Container(
               width: 60,
               height: 60,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
+                gradient: GameGradients.player,
                 border: Border.all(
-                  color: GameColors.white,
+                  color: GameColors.gray200,
                   width: 2,
                 ),
-                boxShadow: GameShadows.glow,
-              ),
-            ),
-            
-            // Inner circle
-            Container(
-              width: 42,
-              height: 42,
-              margin: const EdgeInsets.all(9),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: GameGradients.player,
+                boxShadow: [
+                  BoxShadow(
+                    color: GameColors.white.withOpacity(0.3),
+                    blurRadius: 10,
+                    spreadRadius: 2,
+                  ),
+                  BoxShadow(
+                    color: GameColors.gray900.withOpacity(0.5),
+                    blurRadius: 4,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
               ),
               child: Center(
                 child: Icon(
-                  Icons.person,
+                  Icons.security,
                   color: GameColors.black,
-                  size: 24,
+                  size: 30,
+                  shadows: [
+                    Shadow(
+                      color: GameColors.white.withOpacity(0.5),
+                      blurRadius: 10,
+                    ),
+                  ],
                 ),
               ),
             ),
             
-            // Dash effect
+            // Эффект даша
             if (player.isDashing)
               Container(
                 width: 90,
                 height: 90,
-                margin: const EdgeInsets.all(-15),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   border: Border.all(
-                    color: GameColors.white.withOpacity(0.5),
+                    color: GameColors.gray200.withOpacity(0.3),
                     width: 1,
                   ),
                 ),
@@ -934,25 +1364,33 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Left column
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Score
+                // SCORE
                 Text(
-                  GameStrings.score,
+                  'SCORE',
                   style: GameTypography.label,
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  score.toString(),
-                  style: GameTypography.monospace,
+                  GameUtils.formatNumber(score),
+                  style: GameTypography.monospace.copyWith(
+                    fontSize: 28,
+                    shadows: [
+                      Shadow(
+                        color: GameColors.black.withOpacity(0.5),
+                        blurRadius: 4,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
                 ),
                 
                 const SizedBox(height: 20),
                 
-                // Health
+                // HEALTH
                 Row(
                   children: [
                     Text(
@@ -962,20 +1400,24 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
                     const SizedBox(width: 12),
                     Expanded(
                       child: Container(
-                        height: 3,
+                        height: 4,
                         decoration: BoxDecoration(
                           color: GameColors.gray800,
-                          borderRadius: BorderRadius.circular(1.5),
+                          borderRadius: BorderRadius.circular(2),
                         ),
                         child: FractionallySizedBox(
                           alignment: Alignment.centerLeft,
                           widthFactor: player.health / player.maxHealth,
                           child: Container(
                             decoration: BoxDecoration(
-                              color: GameUtils.getHealthColor(
-                                player.health / player.maxHealth,
+                              gradient: LinearGradient(
+                                colors: [
+                                  GameColors.success,
+                                  GameColors.warning,
+                                  GameColors.error,
+                                ],
                               ),
-                              borderRadius: BorderRadius.circular(1.5),
+                              borderRadius: BorderRadius.circular(2),
                             ),
                           ),
                         ),
@@ -984,83 +1426,129 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
                     const SizedBox(width: 12),
                     Text(
                       '${player.health.toInt()}',
-                      style: GameTypography.caption,
+                      style: GameTypography.body.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
+                
+                // WAVE PROGRESS
+                if (widget.mode == 1 && !isBetweenWaves && !_showWaveStart)
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SizedBox(height: 16),
+                      Text(
+                        'WAVE $wave/$totalWaves',
+                        style: GameTypography.label,
+                      ),
+                      const SizedBox(height: 4),
+                      Container(
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: GameColors.gray800,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                        child: FractionallySizedBox(
+                          alignment: Alignment.centerLeft,
+                          widthFactor: enemiesKilledInWave / enemiesInWave,
+                          child: Container(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                colors: wave == 3 
+                                    ? [GameColors.error, GameColors.warning]
+                                    : [GameColors.info, GameColors.success],
+                              ),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '$enemiesKilledInWave/$enemiesInWave',
+                        style: GameTypography.caption.copyWith(
+                          color: wave == 3 ? GameColors.error : GameColors.gray400,
+                        ),
+                      ),
+                    ],
+                  ),
               ],
             ),
           ),
           
-          // Right column
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              // High score
+              // RECORD
               Text(
-                GameStrings.highScore,
+                'RECORD',
                 style: GameTypography.label,
               ),
               const SizedBox(height: 4),
               Text(
-                highScore.toString(),
+                GameUtils.formatNumber(highScore),
                 style: GameTypography.monospace.copyWith(
-                  fontSize: 18,
+                  fontSize: 22,
                   color: GameColors.gray300,
                 ),
               ),
               
               const SizedBox(height: 20),
               
-              // Combo
+              // COMBO
               if (combo > 0)
-                Column(
-                  children: [
-                    Text(
-                      GameStrings.combo,
-                      style: GameTypography.label,
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 300),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        GameColors.warning.withOpacity(0.8),
+                        GameColors.error.withOpacity(0.8),
+                      ],
                     ),
-                    const SizedBox(height: 4),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 8,
+                    borderRadius: BorderRadius.circular(20),
+                    boxShadow: [
+                      BoxShadow(
+                        color: GameColors.warning.withOpacity(0.3),
+                        blurRadius: 10,
+                        spreadRadius: 2,
                       ),
-                      decoration: BoxDecoration(
-                        color: GameColors.gray800,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: GameColors.white.withOpacity(0.1),
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.whatshot,
+                        color: GameColors.white,
+                        size: 16,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'COMBO ×$combo',
+                        style: GameTypography.body.copyWith(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
                         ),
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '×',
-                            style: GameTypography.h3.copyWith(
-                              color: GameColors.warning,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            combo.toString(),
-                            style: GameTypography.h3.copyWith(
-                              color: GameColors.white,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               
-              // Time
               const SizedBox(height: 20),
+              
+              // TIME
               Text(
                 GameUtils.formatTime(gameTime.toInt()),
-                style: GameTypography.body.copyWith(
-                  fontFamily: 'SF Mono',
+                style: GameTypography.monospace.copyWith(
+                  fontSize: 16,
+                  color: GameColors.gray300,
                 ),
               ),
             ],
@@ -1075,7 +1563,7 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
       padding: const EdgeInsets.all(20),
       child: Row(
         children: [
-          // Pause button
+          // PAUSE BUTTON
           GestureDetector(
             onTap: _togglePause,
             child: Container(
@@ -1083,15 +1571,15 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
               height: 48,
               decoration: BoxDecoration(
                 color: GameColors.gray800,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(GameConfig.cornerRadius),
                 border: Border.all(
-                  color: GameColors.white.withOpacity(0.1),
+                  color: GameColors.gray600,
                 ),
                 boxShadow: GameShadows.subtle,
               ),
               child: Icon(
                 isPaused ? Icons.play_arrow : Icons.pause,
-                color: GameColors.white,
+                color: GameColors.gray300,
                 size: 24,
               ),
             ),
@@ -1099,14 +1587,33 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
           
           const Spacer(),
           
-          // Stats
+          // STATS
           Row(
             children: [
-              _buildStatItem(Icons.person, eliminations.toString()),
+              _buildStatItem(
+                Icons.person,
+                eliminations.toString(),
+                GameColors.gray300,
+              ),
               const SizedBox(width: 16),
-              _buildStatItem(Icons.timeline, maxCombo.toString()),
+              _buildStatItem(
+                Icons.timeline,
+                '×$maxCombo',
+                GameColors.warning,
+              ),
               const SizedBox(width: 16),
-              _buildStatItem(Icons.speed, difficulty.toStringAsFixed(1)),
+              if (widget.mode == 1)
+                _buildStatItem(
+                  Icons.waves,
+                  'W$wave/$totalWaves',
+                  wave == 3 ? GameColors.error : GameColors.info,
+                )
+              else
+                _buildStatItem(
+                  Icons.speed,
+                  difficulty.toStringAsFixed(1),
+                  GameColors.success,
+                ),
             ],
           ),
         ],
@@ -1114,34 +1621,127 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
     );
   }
   
-  Widget _buildStatItem(IconData icon, String value) {
+  Widget _buildStatItem(IconData icon, String value, Color color) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       decoration: BoxDecoration(
         color: GameColors.gray800,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(GameConfig.cornerRadius),
         border: Border.all(
-          color: GameColors.white.withOpacity(0.1),
+          color: GameColors.gray600,
         ),
       ),
       child: Row(
         children: [
           Icon(
             icon,
-            color: GameColors.gray400,
+            color: color,
             size: 16,
           ),
           const SizedBox(width: 8),
           Text(
             value,
-            style: GameTypography.body,
+            style: GameTypography.body.copyWith(
+              color: GameColors.white,
+            ),
           ),
         ],
       ),
     );
   }
   
+  Widget _buildWaveStartAnimation() {
+    if (!_showWaveStart) return const SizedBox.shrink();
+    
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: Container(
+          color: GameColors.overlayDark,
+          child: Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                AnimatedOpacity(
+                  opacity: _showWaveStart ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 500),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 20),
+                    decoration: BoxDecoration(
+                      color: GameColors.gray800,
+                      borderRadius: BorderRadius.circular(GameConfig.cornerRadius),
+                      border: Border.all(
+                        color: wave == 3 ? GameColors.error : GameColors.gray600,
+                        width: 2,
+                      ),
+                      boxShadow: GameShadows.medium,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'WAVE',
+                          style: GameTypography.label.copyWith(
+                            fontSize: 28,
+                            letterSpacing: 3,
+                            color: GameColors.gray300,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '$wave/$totalWaves',
+                          style: GameTypography.monospace.copyWith(
+                            fontSize: 48,
+                            color: wave == 3 ? GameColors.error : GameColors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          wave == 3 ? 'FINAL WAVE' : 'PREPARE',
+                          style: GameTypography.body.copyWith(
+                            fontSize: 18,
+                            color: wave == 3 ? GameColors.error : GameColors.gray400,
+                            fontWeight: wave == 3 ? FontWeight.bold : FontWeight.normal,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Enemies: $enemiesInWave',
+                          style: GameTypography.caption.copyWith(
+                            fontSize: 16,
+                            color: GameColors.gray400,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 40),
+                SizedBox(
+                  width: 200,
+                  child: LinearProgressIndicator(
+                    backgroundColor: GameColors.gray800,
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      wave == 3 ? GameColors.error : GameColors.gray300,
+                    ),
+                    minHeight: 2,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+  
   Widget _buildTutorial() {
+    String modeDescription = '';
+    switch (widget.mode) {
+      case 0: modeDescription = 'CLASSIC: Survive as long as possible'; break;
+      case 1: modeDescription = 'SURVIVAL: Complete 3 waves of enemies'; break;
+      case 2: modeDescription = 'ELITE: Defeat the boss and survive'; break;
+    }
+    
     return Positioned.fill(
       child: Container(
         color: GameColors.overlayDark,
@@ -1151,9 +1751,9 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
               color: GameColors.gray800,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(GameConfig.cornerRadius),
               border: Border.all(
-                color: GameColors.white.withOpacity(0.1),
+                color: GameColors.gray600,
               ),
               boxShadow: GameShadows.medium,
             ),
@@ -1161,8 +1761,11 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'PROTOCOL',
-                  style: GameTypography.h3,
+                  modeDescription,
+                  style: GameTypography.h3.copyWith(
+                    fontSize: 18,
+                  ),
+                  textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 20),
                 Text(
@@ -1179,13 +1782,13 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
                     ),
                     decoration: BoxDecoration(
                       color: GameColors.gray700,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(GameConfig.cornerRadius),
                       border: Border.all(
-                        color: GameColors.white.withOpacity(0.1),
+                        color: GameColors.gray600,
                       ),
                     ),
                     child: Text(
-                      'ACKNOWLEDGE',
+                      GameStrings.continue_,
                       style: GameTypography.body.copyWith(
                         fontWeight: FontWeight.w600,
                       ),
@@ -1210,9 +1813,9 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
               color: GameColors.gray800,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(GameConfig.cornerRadius),
               border: Border.all(
-                color: GameColors.white.withOpacity(0.1),
+                color: GameColors.gray600,
               ),
               boxShadow: GameShadows.medium,
             ),
@@ -1220,15 +1823,17 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  GameStrings.paused,
-                  style: GameTypography.h3,
+                  widget.mode == 1 ? 'WAVE $wave/$totalWaves' : 'PAUSED',
+                  style: GameTypography.h2.copyWith(
+                    fontSize: 24,
+                  ),
                 ),
                 const SizedBox(height: 30),
-                _buildMenuButton(Icons.play_arrow, GameStrings.continue_, _togglePause),
+                _buildMenuButton(Icons.play_arrow, 'CONTINUE', _togglePause),
                 const SizedBox(height: 12),
-                _buildMenuButton(Icons.restart_alt, GameStrings.restart, _restart),
+                _buildMenuButton(Icons.restart_alt, 'RESTART', _restart),
                 const SizedBox(height: 12),
-                _buildMenuButton(Icons.exit_to_app, GameStrings.exit, _exit),
+                _buildMenuButton(Icons.exit_to_app, 'EXIT', _exit),
               ],
             ),
           ),
@@ -1238,6 +1843,10 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
   }
   
   Widget _buildGameOverMenu() {
+    String gameOverTitle = _hasWon ? 'VICTORY' : 'MISSION TERMINATED';
+    String subtitle = _hasWon ? 'Protocol Complete' : 'Reboot Required';
+    Color accentColor = _hasWon ? GameColors.success : GameColors.error;
+    
     return Positioned.fill(
       child: Container(
         color: GameColors.overlayDark,
@@ -1247,9 +1856,10 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
               color: GameColors.gray800,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(GameConfig.cornerRadius),
               border: Border.all(
-                color: GameColors.white.withOpacity(0.1),
+                color: accentColor,
+                width: 2,
               ),
               boxShadow: GameShadows.medium,
             ),
@@ -1257,32 +1867,45 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  GameStrings.gameOver,
-                  style: GameTypography.h3.copyWith(
-                    color: GameColors.error,
+                  gameOverTitle,
+                  style: GameTypography.h1.copyWith(
+                    fontSize: 28,
+                    color: accentColor,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  subtitle,
+                  style: GameTypography.body.copyWith(
+                    color: GameColors.gray400,
                   ),
                 ),
                 const SizedBox(height: 24),
                 
-                // Stats
-                _buildStatRow(GameStrings.score, score.toString()),
+                _buildGameOverStat('SCORE', GameUtils.formatNumber(score)),
                 const SizedBox(height: 8),
-                _buildStatRow(GameStrings.highScore, highScore.toString()),
+                _buildGameOverStat('RECORD', GameUtils.formatNumber(highScore)),
                 const SizedBox(height: 8),
-                _buildStatRow(GameStrings.kills, eliminations.toString()),
+                _buildGameOverStat('ELIMINATIONS', eliminations.toString()),
                 const SizedBox(height: 8),
-                _buildStatRow(GameStrings.combo, '×$maxCombo'),
+                _buildGameOverStat('MAX COMBO', '×$maxCombo'),
+                if (widget.mode == 1)
+                  Column(
+                    children: [
+                      const SizedBox(height: 8),
+                      _buildGameOverStat('WAVES', '$wave/$totalWaves'),
+                    ],
+                  ),
                 const SizedBox(height: 8),
-                _buildStatRow(GameStrings.time, GameUtils.formatTime(gameTime.toInt())),
+                _buildGameOverStat('TIME', GameUtils.formatTime(gameTime.toInt())),
                 
                 const SizedBox(height: 30),
                 
-                // Buttons
-                _buildMenuButton(Icons.restart_alt, GameStrings.restart, _restart),
+                _buildGameOverButton(Icons.restart_alt, 'RESTART', _restart, accentColor),
                 const SizedBox(height: 12),
-                _buildMenuButton(Icons.share, 'SHARE', () {}),
+                _buildGameOverButton(Icons.share, 'SHARE', () {}, GameColors.info),
                 const SizedBox(height: 12),
-                _buildMenuButton(Icons.exit_to_app, GameStrings.menu, _exit),
+                _buildGameOverButton(Icons.exit_to_app, 'MENU', _exit, GameColors.gray300),
               ],
             ),
           ),
@@ -1291,7 +1914,7 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
     );
   }
   
-  Widget _buildStatRow(String label, String value) {
+  Widget _buildGameOverStat(String label, String value) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -1302,10 +1925,39 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
         Text(
           value,
           style: GameTypography.body.copyWith(
-            fontWeight: FontWeight.w600,
+            fontWeight: FontWeight.bold,
           ),
         ),
       ],
+    );
+  }
+  
+  Widget _buildGameOverButton(IconData icon, String label, VoidCallback onTap, Color color) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
+        decoration: BoxDecoration(
+          color: GameColors.gray800,
+          borderRadius: BorderRadius.circular(GameConfig.cornerRadius),
+          border: Border.all(
+            color: GameColors.gray600,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, color: color, size: 20),
+            const SizedBox(width: 12),
+            Text(
+              label,
+              style: GameTypography.body.copyWith(
+                color: color,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
   
@@ -1316,15 +1968,15 @@ class _GameScreenState extends State<GameScreen> with SingleTickerProviderStateM
         padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 24),
         decoration: BoxDecoration(
           color: GameColors.gray700,
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(GameConfig.cornerRadius),
           border: Border.all(
-            color: GameColors.white.withOpacity(0.1),
+            color: GameColors.gray600,
           ),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, color: GameColors.white, size: 20),
+            Icon(icon, color: GameColors.gray300, size: 20),
             const SizedBox(width: 12),
             Text(
               label,
@@ -1341,11 +1993,11 @@ class _GridPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = const Color(0xFF2D2D2D).withOpacity(0.3)
+      ..color = GameColors.gray700.withOpacity(0.3)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 0.5;
     
-    // Vertical lines
+    // Вертикальные линии
     for (double x = 0; x < size.width; x += 50) {
       canvas.drawLine(
         Offset(x, 0),
@@ -1354,7 +2006,7 @@ class _GridPainter extends CustomPainter {
       );
     }
     
-    // Horizontal lines
+    // Горизонтальные линии
     for (double y = 0; y < size.height; y += 50) {
       canvas.drawLine(
         Offset(0, y),
@@ -1363,9 +2015,9 @@ class _GridPainter extends CustomPainter {
       );
     }
     
-    // Center cross
+    // Центральные линии
     final centerPaint = Paint()
-      ..color = Colors.white.withOpacity(0.2)
+      ..color = GameColors.gray300.withOpacity(0.2)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1;
     
@@ -1381,9 +2033,9 @@ class _GridPainter extends CustomPainter {
       centerPaint,
     );
     
-    // Border
+    // Граница
     final borderPaint = Paint()
-      ..color = Colors.white.withOpacity(0.1)
+      ..color = GameColors.gray600.withOpacity(0.3)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2;
     
@@ -1395,4 +2047,76 @@ class _GridPainter extends CustomPainter {
   
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class _AnimatedGridPainter extends CustomPainter {
+  final double time;
+  _AnimatedGridPainter({required this.time});
+  
+  @override
+  void paint(Canvas canvas, Size size) {
+    final gridPaint = Paint()
+      ..color = GameColors.gray700.withOpacity(0.1)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.5;
+    
+    final pulse = (math.sin(time * 2) * 0.5 + 0.5) * 0.2;
+    
+    for (int i = 0; i < 10; i++) {
+      final path = Path()
+        ..moveTo(size.width * i / 10, 0)
+        ..lineTo(size.width * i / 10, size.height);
+      
+      canvas.drawPath(path, gridPaint);
+      
+      final dotPaint = Paint()
+        ..color = GameColors.gray300.withOpacity(0.3 + pulse)
+        ..style = PaintingStyle.fill;
+      
+      canvas.drawCircle(
+        Offset(size.width * i / 10, size.height * (0.5 + math.sin(time + i * 0.5) * 0.2)),
+        1,
+        dotPaint,
+      );
+    }
+  }
+  
+  @override
+  bool shouldRepaint(covariant _AnimatedGridPainter oldDelegate) => true;
+}
+
+class _StarfieldPainter extends CustomPainter {
+  final double time;
+  _StarfieldPainter({required this.time});
+  
+  @override
+  void paint(Canvas canvas, Size size) {
+    final random = math.Random(42);
+    
+    for (int i = 0; i < 100; i++) {
+      final x = random.nextDouble() * size.width;
+      final y = (random.nextDouble() + time * 0.1) % 1.0 * size.height;
+      final radius = random.nextDouble() * 2 + 0.5;
+      final opacity = (math.sin(time * 2 + i) * 0.5 + 0.5) * 0.3;
+      
+      final starPaint = Paint()
+        ..color = GameColors.gray200.withOpacity(opacity)
+        ..style = PaintingStyle.fill;
+      
+      canvas.drawCircle(Offset(x, y), radius, starPaint);
+      
+      // Эффект свечения для некоторых звезд
+      if (random.nextDouble() < 0.3) {
+        final glowPaint = Paint()
+          ..color = GameColors.white.withOpacity(opacity * 0.2)
+          ..style = PaintingStyle.fill
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3);
+        
+        canvas.drawCircle(Offset(x, y), radius * 2, glowPaint);
+      }
+    }
+  }
+  
+  @override
+  bool shouldRepaint(covariant _StarfieldPainter oldDelegate) => true;
 }
