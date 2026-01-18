@@ -1,0 +1,376 @@
+import 'package:flutter/material.dart';
+import 'dart:math' as math;
+import '../models/game_objects.dart';
+
+class GamePainter extends CustomPainter {
+  final Player? player;
+  final List<Kunai> kunais;
+  final List<Enemy> enemies;
+  final List<PowerUp> powerUps;
+  final List<Particle> particles;
+
+  GamePainter({
+    required this.player,
+    required this.kunais,
+    required this.enemies,
+    required this.powerUps,
+    required this.particles,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Рисуем частицы
+    for (var particle in particles) {
+      _drawParticle(canvas, particle);
+    }
+
+    // Рисуем кунаи
+    for (var kunai in kunais) {
+      _drawKunai(canvas, kunai);
+    }
+
+    // Рисуем врагов
+    for (var enemy in enemies) {
+      _drawEnemy(canvas, enemy);
+    }
+
+    // Рисуем power-ups
+    for (var powerUp in powerUps) {
+      _drawPowerUp(canvas, powerUp);
+    }
+
+    // Рисуем игрока
+    if (player != null) {
+      _drawPlayer(canvas, player!);
+    }
+  }
+
+  void _drawPlayer(Canvas canvas, Player player) {
+    canvas.save();
+    canvas.translate(player.position.dx, player.position.dy);
+
+    // Тело ниндзя
+    final bodyPaint = Paint()
+      ..color = Colors.black
+      ..style = PaintingStyle.fill;
+
+    final outlinePaint = Paint()
+      ..color = Colors.red
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3;
+
+    // Голова
+    canvas.drawCircle(const Offset(0, -20), 15, bodyPaint);
+    canvas.drawCircle(const Offset(0, -20), 15, outlinePaint);
+
+    // Глаза
+    final eyePaint = Paint()..color = Colors.red;
+    canvas.drawCircle(const Offset(-5, -22), 3, eyePaint);
+    canvas.drawCircle(const Offset(5, -22), 3, eyePaint);
+
+    // Тело
+    final bodyRect = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(-12, -5, 24, 30),
+      const Radius.circular(5),
+    );
+    canvas.drawRRect(bodyRect, bodyPaint);
+    canvas.drawRRect(bodyRect, outlinePaint);
+
+    if (player.isAttacking) {
+      // Рука с кунаем (анимация броска)
+      final armOffset = player.attackFrame < 5 ? -10.0 : -5.0;
+      
+      final armPaint = Paint()
+        ..color = Colors.black
+        ..style = PaintingStyle.fill
+        ..strokeWidth = 6
+        ..strokeCap = StrokeCap.round;
+
+      canvas.drawLine(
+        const Offset(0, 5),
+        Offset(15, armOffset),
+        armPaint,
+      );
+    } else {
+      // Обычные руки
+      final armPaint = Paint()
+        ..color = Colors.black
+        ..style = PaintingStyle.fill
+        ..strokeWidth = 6
+        ..strokeCap = StrokeCap.round;
+
+      canvas.drawLine(
+        const Offset(-8, 5),
+        const Offset(-15, 15),
+        armPaint,
+      );
+      canvas.drawLine(
+        const Offset(8, 5),
+        const Offset(15, 15),
+        armPaint,
+      );
+    }
+
+    // Ноги
+    final legPaint = Paint()
+      ..color = Colors.black
+      ..style = PaintingStyle.fill
+      ..strokeWidth = 6
+      ..strokeCap = StrokeCap.round;
+
+    canvas.drawLine(
+      const Offset(-6, 25),
+      const Offset(-10, 40),
+      legPaint,
+    );
+    canvas.drawLine(
+      const Offset(6, 25),
+      const Offset(10, 40),
+      legPaint,
+    );
+
+    canvas.restore();
+  }
+
+  void _drawKunai(Canvas canvas, Kunai kunai) {
+    canvas.save();
+    canvas.translate(kunai.position.dx, kunai.position.dy);
+    canvas.rotate(kunai.rotation);
+
+    final kunaiPaint = Paint()
+      ..shader = LinearGradient(
+        colors: [Colors.grey.shade400, Colors.grey.shade700],
+      ).createShader(const Rect.fromLTWH(-5, -15, 10, 30));
+
+    // Лезвие
+    final bladePath = Path()
+      ..moveTo(0, -15)
+      ..lineTo(-3, 5)
+      ..lineTo(3, 5)
+      ..close();
+
+    canvas.drawPath(bladePath, kunaiPaint);
+
+    // Рукоять
+    final handlePaint = Paint()..color = Colors.brown;
+    canvas.drawRect(
+      const Rect.fromLTWH(-2, 5, 4, 10),
+      handlePaint,
+    );
+
+    // Кольцо
+    final ringPaint = Paint()
+      ..color = Colors.yellow.shade700
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    canvas.drawCircle(const Offset(0, 17), 3, ringPaint);
+
+    canvas.restore();
+  }
+
+  void _drawEnemy(Canvas canvas, Enemy enemy) {
+    canvas.save();
+    canvas.translate(enemy.position.dx, enemy.position.dy);
+    canvas.rotate(enemy.rotation * 0.5);
+
+    // Тень
+    final shadowPaint = Paint()
+      ..color = Colors.black.withOpacity(0.3)
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10);
+    canvas.drawCircle(Offset(0, enemy.size / 2), enemy.size / 2, shadowPaint);
+
+    // Внешнее свечение
+    final glowPaint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          enemy.color.withOpacity(0.5),
+          enemy.color.withOpacity(0),
+        ],
+      ).createShader(Rect.fromCircle(
+        center: Offset.zero,
+        radius: enemy.size / 2 + 10,
+      ));
+    canvas.drawCircle(Offset.zero, enemy.size / 2 + 10, glowPaint);
+
+    // Основное тело врага
+    final bodyPaint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          enemy.color.withOpacity(0.8),
+          enemy.color,
+        ],
+      ).createShader(Rect.fromCircle(
+        center: Offset.zero,
+        radius: enemy.size / 2,
+      ));
+
+    canvas.drawCircle(Offset.zero, enemy.size / 2, bodyPaint);
+
+    // Граница
+    final borderPaint = Paint()
+      ..color = enemy.color.withOpacity(0.3)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3;
+    canvas.drawCircle(Offset.zero, enemy.size / 2, borderPaint);
+
+    // Злобные глаза
+    final eyePaint = Paint()..color = Colors.white;
+    canvas.drawCircle(Offset(-enemy.size / 6, -enemy.size / 8), 4, eyePaint);
+    canvas.drawCircle(Offset(enemy.size / 6, -enemy.size / 8), 4, eyePaint);
+
+    final pupilPaint = Paint()..color = Colors.red;
+    canvas.drawCircle(Offset(-enemy.size / 6, -enemy.size / 8), 2, pupilPaint);
+    canvas.drawCircle(Offset(enemy.size / 6, -enemy.size / 8), 2, pupilPaint);
+
+    // Злобная улыбка
+    final mouthPaint = Paint()
+      ..color = Colors.black
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+
+    final mouthPath = Path()
+      ..moveTo(-enemy.size / 4, enemy.size / 6)
+      ..quadraticBezierTo(0, enemy.size / 4, enemy.size / 4, enemy.size / 6);
+
+    canvas.drawPath(mouthPath, mouthPaint);
+
+    // Индикатор здоровья
+    if (enemy.health < (enemy.type == 2 ? 3 : 2)) {
+      final healthBarWidth = enemy.size;
+      final healthBarHeight = 4.0;
+      final healthY = -enemy.size / 2 - 10;
+
+      // Фон
+      final healthBgPaint = Paint()..color = Colors.grey.shade800;
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(
+            -healthBarWidth / 2,
+            healthY,
+            healthBarWidth,
+            healthBarHeight,
+          ),
+          const Radius.circular(2),
+        ),
+        healthBgPaint,
+      );
+
+      // Текущее здоровье
+      final maxHealth = enemy.type == 2 ? 3 : 2;
+      final healthPercent = enemy.health / maxHealth;
+      final healthPaint = Paint()..color = Colors.green;
+
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(
+            -healthBarWidth / 2,
+            healthY,
+            healthBarWidth * healthPercent,
+            healthBarHeight,
+          ),
+          const Radius.circular(2),
+        ),
+        healthPaint,
+      );
+    }
+
+    canvas.restore();
+  }
+
+  void _drawPowerUp(Canvas canvas, PowerUp powerUp) {
+    canvas.save();
+    canvas.translate(powerUp.position.dx, powerUp.position.dy);
+    canvas.rotate(powerUp.rotation);
+
+    // Внешнее свечение
+    final glowPaint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          powerUp.color.withOpacity(0.6),
+          powerUp.color.withOpacity(0),
+        ],
+      ).createShader(const Rect.fromCircle(
+        center: Offset.zero,
+        radius: 35,
+      ));
+    canvas.drawCircle(Offset.zero, 35, glowPaint);
+
+    // Основной круг
+    final circlePaint = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          powerUp.color.withOpacity(0.9),
+          powerUp.color,
+        ],
+      ).createShader(const Rect.fromCircle(
+        center: Offset.zero,
+        radius: 20,
+      ));
+
+    canvas.drawCircle(Offset.zero, 20, circlePaint);
+
+    // Граница
+    final borderPaint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2;
+    canvas.drawCircle(Offset.zero, 20, borderPaint);
+
+    // Рисуем иконку (упрощенно)
+    final iconPaint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+
+    if (powerUp.type == 0) {
+      // Сердце
+      final heartPath = Path()
+        ..moveTo(0, 5)
+        ..lineTo(-8, -5)
+        ..arcToPoint(
+          const Offset(0, -8),
+          radius: const Radius.circular(6),
+        )
+        ..arcToPoint(
+          const Offset(8, -5),
+          radius: const Radius.circular(6),
+        )
+        ..close();
+      canvas.drawPath(heartPath, iconPaint);
+    } else if (powerUp.type == 1) {
+      // Молния
+      final boltPath = Path()
+        ..moveTo(-5, -10)
+        ..lineTo(2, 0)
+        ..lineTo(-2, 0)
+        ..lineTo(5, 10)
+        ..lineTo(-1, 2)
+        ..lineTo(3, 2)
+        ..close();
+      canvas.drawPath(boltPath, iconPaint);
+    } else {
+      // Щит
+      final shieldPath = Path()
+        ..moveTo(0, -10)
+        ..lineTo(8, -5)
+        ..lineTo(8, 5)
+        ..lineTo(0, 10)
+        ..lineTo(-8, 5)
+        ..lineTo(-8, -5)
+        ..close();
+      canvas.drawPath(shieldPath, iconPaint);
+    }
+
+    canvas.restore();
+  }
+
+  void _drawParticle(Canvas canvas, Particle particle) {
+    final paint = Paint()
+      ..color = particle.color.withOpacity(particle.life)
+      ..style = PaintingStyle.fill;
+
+    canvas.drawCircle(particle.position, particle.size, paint);
+  }
+
+  @override
+  bool shouldRepaint(GamePainter oldDelegate) => true;
+}
